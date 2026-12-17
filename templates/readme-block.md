@@ -5,14 +5,21 @@
 | 0 | this file | every session |
 | 1 | [MAP.md](MAP.md) | every session — it routes you to the rest |
 {{#if team}}| 1 | [state/](state/) | when the task depends on what is already built — one file per item; search their `state:` lines, then open only the items you need |
-| 1 | [traps/](traps/) | before debugging anything that "should work" — each file is named as its symptom; list the folder, open only the ones that match |{{else}}| 1 | [STATE.md](STATE.md) | when the task depends on what is already built |
+| 1 | [traps/](traps/) | before debugging anything that "should work" — each file is named as its symptom; list the folder, open only the ones that match |{{else}}| 1 | [STATE.md](STATE.md) | when the task depends on what is already built{{#if multi}} and the apps share it{{/if}} |{{#if multi}}
+| 1 | [apps/](apps/) | for a task in one app: that app's own state file, `apps/<id>.md` — what it has built |{{/if}}
 | 1 | [traps.md](traps.md) | before debugging anything that "should work" — its index, then only the entries that match |{{/if}}
 | 2 | one capsule from [capsules/](capsules/) | the map names it |
 | 3 | the actual source files | always, last, and they win |
 
 Do **not** read the whole folder. Do not read a capsule the map did not name for your task.
 
-The procedures are [protocol/start.md](protocol/start.md), to orient before work, and [protocol/close.md](protocol/close.md), to write back after it. In Claude Code they are `/compass-start` and `/compass-close`.
+{{#if multi}}## Apps
+
+This repository holds several apps and shared packages. Find the one a task is in first: `MAP.md` has a section for each (`## App: <id>`), {{#if team}}state items carry `app: <id>`{{else}}each has its own state file in `apps/`{{/if}}, and each has its own plan and specs. A change to an app others *use* reaches them too.
+
+{{appsTable}}
+
+{{/if}}The procedures are [protocol/start.md](protocol/start.md), to orient before work, and [protocol/close.md](protocol/close.md), to write back after it. In Claude Code they are `/compass-start` and `/compass-close`.
 
 ## What wins when sources disagree
 
@@ -28,7 +35,7 @@ A note never overrides code. When one contradicts the source, **the source is ri
 
 **Schemas and contracts.** {{#if schema}}They are `{{schema}}` and the source that defines them.{{else}}They are the source that defines them.{{/if}} A note that reproduces one has become a second copy that will drift — cite it instead.
 
-**Plans and task lists.** {{#if plan}}They are `{{plan}}`.{{else}}They belong in the project's plan, not here.{{/if}}
+**Plans and task lists.** {{#if plan}}They are `{{plan}}`.{{else}}They belong in the project's plan, not here.{{/if}}{{#if appPlans}} Each app's plan is named under *Apps* above.{{/if}}
 
 ## The bar for writing anything
 

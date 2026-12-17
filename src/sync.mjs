@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'n
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { render } from './render.mjs'
-import { REPO } from './config.mjs'
+import { REPO, apps } from './config.mjs'
 import { hookScript } from './hook.mjs'
 
 const TEMPLATES = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates')
@@ -44,17 +44,48 @@ export function authority(config) {
   ]
   if (p.adr) out.push(`**${code(p.adr)}**, for why something is shaped as it is. Check each decision's status line: a proposed one does not bind yet.`)
   if (rules.length) out.push(`**${list(rules)}** — the rules of working here.`)
+  if (apps(config).length) {
+    out.push("**Each app's specs and plan**, listed under *Apps* in the store README: what the app is meant to do, and what is next. The code says what it does.")
+  }
   if (p.plan) out.push(`**${code(p.plan)}** for tasks` + (p.roadmap ? `, **${code(p.roadmap)}** for phase status` : '') + '.')
   out.push('**This store** — orientation. Dated, and assumed stale until checked.')
   return out
+}
+
+/** The *Apps* table in the store README: one row per app, its folder, plan and specs. */
+function appsTable(list) {
+  const cell = (s) => String(s).replace(/\|/g, '\\|')
+  const rows = list.map((a) =>
+    [
+      code(a.id),
+      code(a.path),
+      cell(a.about || '—'),
+      a.plan ? code(a.plan) : a.plan === false ? 'none' : 'not set',
+      a.docs.length ? a.docs.map(code).join(', ') : '—',
+      a.uses.length ? a.uses.map(code).join(', ') : '—',
+    ].join(' | '),
+  )
+  return ['| App | Folder | What it is | Plan | Specs | Uses |', '|---|---|---|---|---|---|', ...rows.map((r) => `| ${r} |`)].join('\n')
+}
+
+/** One `## App: <id>` section of MAP.md, with its empty routing table. */
+export function mapSection(app) {
+  return [`## App: ${app.id}`, '', ...(app.about ? [app.about, ''] : []), '| Your task touches… | Capsule | Source to open | Decisions that bind it |', '|---|---|---|---|', ''].join('\n')
 }
 
 export function context(config, { tool = 'store', today = isoToday() } = {}) {
   const p = config.paths
   const claude = tool === 'claude'
   const S = config.store
+  const appList = apps(config)
   return {
     ...config,
+    // Several apps in one repository. With none configured every generated file is what it was.
+    multi: appList.length > 0,
+    appsTable: appsTable(appList),
+    mapAppSections: appList.map(mapSection).join('\n'),
+    appPlans: appList.some((a) => typeof a.plan === 'string' && a.plan),
+    anyPlan: Boolean(p.plan) || appList.some((a) => typeof a.plan === 'string' && a.plan),
     today,
     repo: REPO,
     plan: p.plan,

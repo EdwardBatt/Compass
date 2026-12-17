@@ -16,6 +16,7 @@ import { join, dirname, resolve, relative, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { check as checkDrift } from './sync.mjs'
 import { hints } from './discover.mjs'
+import { apps as appsOf } from './config.mjs'
 
 // log: an append-only record nobody reads whole (trajectories.md, team mode); never ages, never routed.
 export const TYPES = ['map', 'state', 'trap', 'capsule', 'session', 'log']
@@ -215,6 +216,24 @@ export function lint(root, config, { today = new Date(), git = true, base = null
     .filter(([, p]) => typeof p === 'string' && p)
     .map(([label, p]) => [label, p.replace(/\/$/, '')])
   const planPaths = planTracked.map(([, p]) => p)
+  // Several apps: each app's plan is checked against its own state, not STATE.md.
+  const appList = appsOf(config)
+  const appIds = new Set(appList.map((a) => a.id))
+  const appPlans = new Map(
+    appList.map((a) => [
+      a.id,
+      [['plan', a.plan], ['roadmap', a.roadmap]].filter(([, p]) => typeof p === 'string' && p).map(([label, p]) => [`${label} of ${a.id}`, p.replace(/\/$/, '')]),
+    ]),
+  )
+  // An app's folder may not exist yet (a planned app): naming it, or the folder that holds the
+  // apps (`apps/`, `packages/`), is not a dead pointer.
+  const appFolders = new Set(
+    appList.flatMap((a) => {
+      const parent = a.path.replace(/[^/]+\/$/, '')
+      return [a.path, a.path.replace(/\/$/, ''), ...(parent ? [parent, parent.replace(/\/$/, '')] : [])]
+    }),
+  )
+  const mapAppSections = new Set()
   const commitDate = (p) => {
     if (!commitDates.has(p)) commitDates.set(p, git ? lastCommitDate(root, p) : null)
     return commitDates.get(p)
@@ -228,6 +247,8 @@ export function lint(root, config, { today = new Date(), git = true, base = null
     const isMap = fromStore === 'MAP.md'
     const isCapsule = fromStore.startsWith('capsules/')
     const isState = fromStore === 'STATE.md'
+    // Solo store with apps: apps/<id>.md is that app's STATE.md.
+    const appState = /^apps\/[^/]+\.md$/.test(fromStore) ? fromStore.slice(5, -3) : null
 
     // ---- 1. every note declares what it is, where it came from, and when it was last checked ----
     if (!fm) {
@@ -302,7 +323,7 @@ export function lint(root, config, { today = new Date(), git = true, base = null
     // ---- 4. backticked paths, from the project root: the pointers an agent actually opens ----
     for (const [, token] of prose.matchAll(/`([^`\n]+)`/g)) {
       const t = token.trim()
-      if (!looksLikePath(t) || ignored(t)) continue
+      if (!looksLikePath(t) || ignored(t) || appFolders.has(t)) continue
       // From the root is the rule; a name inside the store (`capsules/`, `archive/`) is also fine.
       if (![root, storeDir, dirname(file)].some((dir) => existsSync(join(dir, t)))) {
         const msg = `${name}: \`${t}\` does not exist — backticked paths are read from the project root, so write them in full`
@@ -323,7 +344,9 @@ export function lint(root, config, { today = new Date(), git = true, base = null
       // Session notes are snapshots of one day: a later change to their sources says nothing about
       // them, and the promote-or-archive warning already covers their age. STATE's link to the
       // configured plan and roadmap is checked once, in section 7, whether or not it is listed here.
-      const tracked = isState && planPaths.includes(src.replace(/\/$/, ''))
+      const tracked =
+        (isState && planPaths.includes(src.replace(/\/$/, ''))) ||
+        (appState !== null && (appPlans.get(appState) ?? []).some(([, p]) => p === src.replace(/\/$/, '')))
       if (validDate && fm.type !== 'session' && !tracked && statSync(abs).isFile()) {
         const changed = commitDate(src)
         if (changed && changed > fm.verified) {
@@ -356,6 +379,21 @@ export function lint(root, config, { today = new Date(), git = true, base = null
       }
     }
 
+    // ---- 7b. an app's state file: a configured app, checked against that app's plan ----
+    if (appState !== null) {
+      if (!appIds.has(appState)) {
+        errors.push(`${name}: is the state of an app named '${appState}', which compass.config.json does not list — add it to apps, or move this file to archive/`)
+      } else if (fm.type !== 'state') errors.push(`${name}: an app's state file must have type: state`)
+      else if (validDate) {
+        for (const [label, p] of appPlans.get(appState)) {
+          const changed = commitDate(p)
+          if (changed && changed > fm.verified) {
+            warnings.push(`${name}: the ${label} (\`${p}\`) changed on ${changed}, after this state was verified (${fm.verified}) — check it still agrees, then set verified`)
+          }
+        }
+      }
+    }
+
     // ---- 8. placeholders left by `compass init` ----
     for (const [, what] of prose.matchAll(/<!--\s*compass:todo\b\s*([\s\S]*?)-->/g)) {
       warnings.push(`${name}: still has a placeholder${what.trim() ? ` — ${what.trim()}` : ''}`)
@@ -368,6 +406,12 @@ export function lint(root, config, { today = new Date(), git = true, base = null
       }
       // A union merge of two branches that both touched a row keeps both copies: identical, or the
       // same spoken task routed two ways. Either way one task now has two rows, which the map forbids.
+      // With apps, the map has a section per app; a section for an app the config does not list
+      // routes tasks to nowhere.
+      for (const [, id] of prose.matchAll(/^##\s+App:\s*(\S+)\s*$/gm)) {
+        mapAppSections.add(id)
+        if (!appIds.has(id)) errors.push(`${name}: has a section for app '${id}', which compass.config.json does not list`)
+      }
       let tasks = new Map()
       for (const line of prose.split('\n')) {
         if (!line.startsWith('|')) {
@@ -387,6 +431,19 @@ export function lint(root, config, { today = new Date(), git = true, base = null
         if (line.length > caps.mapRowChars) {
           warnings.push(`${name}: row "${line.slice(2, 60).trim()}…" is ${line.length} characters, cap is ${caps.mapRowChars} — the detail belongs in a capsule`)
         }
+      }
+    }
+  }
+
+  // ---- 8b. every configured app has a place in the map, and (solo) its own state file ----
+  if (appList.length) {
+    const mapName = `${config.store}/MAP.md`
+    for (const a of appList) {
+      if (existsSync(join(storeDir, 'MAP.md')) && !mapAppSections.has(a.id)) {
+        warnings.push(`${mapName}: no section for app '${a.id}' — add '## App: ${a.id}' with its table (\`compass init\` adds it)`)
+      }
+      if (!config.team && !existsSync(join(storeDir, 'apps', `${a.id}.md`))) {
+        errors.push(`${config.store}/apps/${a.id}.md: missing — every app has its own state file; run \`compass init\` to create it`)
       }
     }
   }
@@ -451,6 +508,9 @@ export function lint(root, config, { today = new Date(), git = true, base = null
       }
     }
     if (fromStore.startsWith('state/')) {
+      if (fm.app !== undefined && fm.app !== '' && !appIds.has(fm.app)) {
+        errors.push(`${rel(file)}: app '${fm.app}' is not an app in compass.config.json${appIds.size ? ` — known: ${[...appIds].join(', ')}` : ''}`)
+      }
       if (fm.type !== 'state') errors.push(`${rel(file)}: a file in state/ must have type: state`)
       if (!STATES.includes(fm.state)) errors.push(`${rel(file)}: 'state:' must be one of ${STATES.join(', ')} (got '${fm.state ?? ''}')`)
       if (fm.state === 'waiting' && !fm.waiting_on) errors.push(`${rel(file)}: state: waiting needs 'waiting_on:' — the person it waits on`)
@@ -466,15 +526,24 @@ export function lint(root, config, { today = new Date(), git = true, base = null
   // ---- 10c. the state folder against the plan, like STATE.md in section 7 ----
   const stateFiles = files.filter((f) => posix(relative(storeDir, f)).startsWith('state/'))
   if (stateFiles.length) {
-    const newest = stateFiles
-      .map((f) => frontmatter(readFileSync(f, 'utf8'))?.verified)
-      .filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? ''))
-      .sort()
-      .at(-1)
-    for (const [label, p] of newest ? planTracked : []) {
-      const changed = commitDate(p)
-      if (changed && changed > newest) {
-        warnings.push(`${config.store}/state/: the ${label} (\`${p}\`) changed on ${changed}, after any state item was verified (newest ${newest}) — check the items still agree with it`)
+    const items = stateFiles.map((f) => frontmatter(readFileSync(f, 'utf8')) ?? {})
+    const newestOf = (list) =>
+      list
+        .map((fm) => fm.verified)
+        .filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v ?? ''))
+        .sort()
+        .at(-1)
+    // The project's plan against every item; each app's plan against that app's items.
+    const groups = [[newestOf(items), planTracked, '']]
+    for (const [id, tracked] of appPlans) {
+      groups.push([newestOf(items.filter((fm) => fm.app === id)), tracked, ` for app '${id}'`])
+    }
+    for (const [newest, tracked, scope] of groups) {
+      for (const [label, p] of newest ? tracked : []) {
+        const changed = commitDate(p)
+        if (changed && changed > newest) {
+          warnings.push(`${config.store}/state/: the ${label} (\`${p}\`) changed on ${changed}, after any state item${scope} was verified (newest ${newest}) — check the items still agree with it`)
+        }
       }
     }
   }
@@ -494,7 +563,7 @@ export function lint(root, config, { today = new Date(), git = true, base = null
 
   // ---- 13. hints: a plan or decision folder the config does not name yet ----
   for (const h of hints(root, config)) {
-    warnings.push(`compass.config.json: found \`${h.path}\` — if it holds this project's ${h.label}, set paths.${h.key} to it and run \`compass sync\` (or set it to false)`)
+    warnings.push(`compass.config.json: ${h.message}`)
   }
 
   // ---- 14. this branch only: what it changed, and what it changed underneath a note ----

@@ -27,7 +27,7 @@ No database, no plugin, no dependencies: Node 18.17+ and git.
 You need Node 18.17 or later and a git repository (run `git init` first in a new folder; the staleness checks and the hook read git). Then, in the repository:
 
 ```bash
-npx --yes github:EdwardBatt/Compass#v0.4.0 init --tools claude,cursor,gemini,antigravity,agents --ci --hook
+npx --yes github:EdwardBatt/Compass#v0.5.0 init --tools claude,cursor,gemini,antigravity,agents --ci --hook
 ```
 
 `init`:
@@ -150,6 +150,7 @@ Keep task status in one place in the plan, such as a status section at the top, 
 - a `verified:` date in the future
 - a generated file or block that differs from `compass sync` output
 - a config path that does not exist
+- with apps configured: an app's state file, a `## App:` section in `MAP.md` or a state item's `app:` naming an app the config does not list; a configured app with no state file (solo)
 
 **Warnings** — judgement calls for a human:
 
@@ -164,6 +165,7 @@ Keep task status in one place in the plan, such as a status section at the top, 
 - with `--base`, a note whose source the branch changed while leaving the note alone
 - in team mode, a session note named by date alone
 - a plan, roadmap, decision folder or schema found on disk that the config does not name yet
+- with apps configured: an app with no section in `MAP.md`; an app's plan changed after its state was verified; a plan found in an app's folder, or a folder beside the configured apps, that the config does not name yet
 
 Fenced code is never linted. Every path is resolved from the project root, so the lint gives the same answer from any subfolder.
 
@@ -171,7 +173,7 @@ Fenced code is never linted. Every path is resolved from the project root, so th
 
 | Command | Does |
 |---|---|
-| `compass init` | Writes the config (owner from git, paths discovered) and the store if they are missing, then syncs. `--ci`, `--hook`, `--team`, `--tools`, `--project`, `--owner` |
+| `compass init` | Writes the config (owner from git, paths and apps discovered) and the store if they are missing, then syncs. Run again after adding an app: it adds the app's state file and map section and leaves every note alone. `--ci`, `--hook`, `--team`, `--tools`, `--project`, `--owner` |
 | `compass sync` | Regenerates every tool's files from the config. `--check` only reports drift |
 | `compass lint` | Rot detection. Exits 1 on any error. `--base <ref>` scopes warnings to what the branch changed |
 | `compass report` | What the session notes say over time: unrouted tasks, misses, capsule use, in-flight work, stale notes by owner. `--json` |
@@ -193,7 +195,7 @@ All of them accept `--root <dir>`. Otherwise the root is the nearest folder hold
   "ownerCommits": true,            // close ends with "do not commit; Sam does"
   "store": "docs/compass",
   "tools": ["claude", "cursor", "gemini", "antigravity", "agents"],
-  "pin": "v0.4.0",                  // the Compass version CI runs; '' = latest on main
+  "pin": "v0.5.0",                  // the Compass version CI runs; '' = latest on main
   "lintCommand": "npm run compass", // what agents are told to run; unset = npx at the pinned version
   "ci": true,                       // also generate .github/workflows/compass.yml
   "paths": {
@@ -208,7 +210,12 @@ All of them accept `--root <dir>`. Otherwise the root is the nearest folder hold
   "pointerNote": "",                // one extra project-specific line in every tool's pointer
   "targets": { "gemini": ".gemini/GEMINI.md" },  // where each tool's file lives
   "caps": { "capsuleLines": 60, "mapRowChars": 1200, "fileChars": { "MAP.md": 12000 } },
-  "ignorePaths": []                 // backticked path prefixes the lint must not resolve
+  "ignorePaths": [],                // backticked path prefixes the lint must not resolve
+  "apps": [                         // several apps in one repository; [] = one project (see "Several apps")
+    { "id": "web", "path": "apps/web/", "about": "The customer site", "plan": "apps/web/PLAN.md",
+      "docs": ["docs/specs/web.md"], "uses": ["core"] },
+    { "id": "core", "path": "packages/core/", "plan": false }
+  ]
 }
 ```
 
@@ -233,7 +240,7 @@ To change a procedure, change the config, or change Compass and run `sync` in ea
 By default Compass assumes one person at a time: the procedures speak to the owner, and `STATE.md` carries what is in flight. On a shared repository that breaks. Every branch edits the same lines of `STATE.md` and `traps.md`, two people on the same day write the same session note, and "Waiting on Sam" stops meaning anything. Turn on team mode:
 
 ```bash
-npx --yes github:EdwardBatt/Compass#v0.4.0 init --team ...   # new project
+npx --yes github:EdwardBatt/Compass#v0.5.0 init --team ...   # new project
 # existing project: see "Switching an existing store" below
 ```
 
@@ -270,6 +277,42 @@ Nothing user-specific goes in the committed config. The operator is read at run 
 3. Existing traps can stay in `traps.md`, which still lints; new ones go in `traps/`.
 4. Rename live session notes to `YYYY-MM-DD-<who>-<topic>.md` and add `author:` (the lint lists them), or archive them.
 5. Each teammate runs `compass hook` once.
+
+## Several apps in one repository
+
+A monorepo holds several apps, and often shared packages they use, each with its own plan, its own specs and its own idea of what is built. One `STATE.md` and one plan would mix them up, and an agent working on one app would read about all of them. List them in `apps`:
+
+```jsonc
+"apps": [
+  { "id": "handyman", "path": "apps/handyman/", "about": "Handyman Job Manager", "plan": "apps/handyman/PLAN.md",
+    "docs": ["docs/specs/10-handyman.md"], "uses": ["core"] },
+  { "id": "core", "path": "packages/core/", "about": "The shared small-business engine", "docs": ["docs/specs/02-core.md"] }
+]
+```
+
+| Field | Means |
+|---|---|
+| `id` | a short lowercase name, used in the map, the state files and the trajectory |
+| `path` | the app's folder. It may not exist yet: a planned app is fine, and naming its folder is not a dead pointer |
+| `about` | one line, shown in the store README's *Apps* table |
+| `plan`, `roadmap` | as in `paths`: a file, `''` (not set yet) or `false` (none) |
+| `docs` | the specs that define the app. Start reads only the section a task touches |
+| `uses` | ids of the apps or packages it depends on. A change to a shared package names the apps it reaches |
+
+`init` finds them for you: each folder directly inside `apps/`, `packages/`, `services/` or `libs/` becomes an entry, with its plan if one sits in the folder as `PLAN.md`, `docs/PLAN.md` or `TODO.md`. In an existing project, add the list by hand and run `init` again.
+
+What changes:
+
+| | One project | Several apps |
+|---|---|---|
+| `MAP.md` | one table | a section per app, `## App: <id>`, plus *Across apps*. Start finds the app first, then the row, and skips the other apps' sections |
+| What is built | `STATE.md` | each app's own `apps/<id>.md`, with the same sections; `STATE.md` keeps what the apps share. In team mode, state items carry `app: <id>` |
+| The plan | `paths.plan` | each app's `plan`, ticked by close for the app the work was in. Start with no task proposes from each app's earliest unfinished milestone, and says which app each item is in |
+| Capsules | `capsules/` | `capsules/<id>/` for one app, `capsules/` for what spans them |
+| Trajectory | — | an `app:` line, so `compass report` says which app each unrouted task was in |
+| The lint | — | checks that the map sections and state files match the config, checks each app's plan against its own state, and suggests app folders and app plans the config does not name yet |
+
+A project with no apps sees none of this: its generated files are byte-for-byte what they were.
 
 ## CI
 

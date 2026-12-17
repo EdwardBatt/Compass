@@ -12,11 +12,11 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSy
 import { join, dirname, basename, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { findRoot, loadConfig, CONFIG_FILE, TOOLS, DEFAULTS } from '../src/config.mjs'
-import { sync, check, plan, context } from '../src/sync.mjs'
+import { findRoot, loadConfig, CONFIG_FILE, TOOLS, DEFAULTS, apps as appsOf } from '../src/config.mjs'
+import { sync, check, plan, context, mapSection } from '../src/sync.mjs'
 import { lint } from '../src/lint.mjs'
 import { render } from '../src/render.mjs'
-import { discover, hints } from '../src/discover.mjs'
+import { discover, discoverApps, hints, actualPath, APP_PLAN } from '../src/discover.mjs'
 import { hookScript } from '../src/hook.mjs'
 import { report, format } from '../src/report.mjs'
 
@@ -68,6 +68,39 @@ function copyStore(src, dest, ctx, created, root) {
       created.push(relative(root, to).replace(/\\/g, '/'))
     }
   }
+}
+
+/**
+ * With apps configured: each app gets its own state file (solo; a team's state items carry `app:`
+ * instead) and its own section in MAP.md. Only what is missing is added; no note is rewritten.
+ */
+function addApps(root, config, storeDir, created, changedMap) {
+  const list = appsOf(config)
+  if (!list.length) return
+  const ctx = context(config)
+  if (!config.team) {
+    const tpl = readFileSync(join(HERE, '..', 'templates', 'app-state.md'), 'utf8').replace(/\r\n/g, '\n')
+    for (const app of list) {
+      const file = join(storeDir, 'apps', `${app.id}.md`)
+      if (existsSync(file)) continue
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, render(tpl, { ...ctx, appId: app.id }))
+      created.push(relative(root, file).replace(/\\/g, '/'))
+    }
+  }
+  const mapFile = join(storeDir, 'MAP.md')
+  if (!existsSync(mapFile)) return
+  const raw = readFileSync(mapFile, 'utf8')
+  const crlf = raw.includes('\r\n')
+  let text = raw.replace(/\r\n/g, '\n')
+  const have = new Set([...text.matchAll(/^##\s+App:\s*(\S+)\s*$/gm)].map((m) => m[1]))
+  const missing = list.filter((a) => !have.has(a.id))
+  if (!missing.length) return
+  const add = missing.map(mapSection).join('\n') + '\n'
+  const at = text.indexOf('\n## Not covered by a capsule')
+  text = at >= 0 ? text.slice(0, at + 1) + add + text.slice(at + 1) : text.replace(/\s*$/, '\n\n') + add
+  writeFileSync(mapFile, crlf ? text.replace(/\n/g, '\r\n') : text)
+  changedMap.push(`${relative(root, mapFile).replace(/\\/g, '/')} (section for ${missing.map((a) => a.id).join(', ')})`)
 }
 
 /** Warns when this copy of Compass is not the version the project pins: its output would differ. */
@@ -175,6 +208,11 @@ const commands = {
       const owner = flag('owner') ?? gitUserName(root) ?? DEFAULTS.owner
       const team = argv.includes('--team')
       const found = discover(root)
+      // Each app's own plan, when one sits in its folder under a common name, as paths.plan is found.
+      const foundApps = discoverApps(root).map((a) => {
+        const plan = APP_PLAN.map((c) => actualPath(root, a.path + c)).find(Boolean)
+        return plan ? { ...a, plan } : a
+      })
       const starter = {
         version: 1,
         project: flag('project') ?? basename(root),
@@ -187,21 +225,26 @@ const commands = {
         ci: argv.includes('--ci'),
         paths: { plan: found.plan ?? '', roadmap: found.roadmap ?? '', adr: found.adr ?? '', schema: found.schema ?? '', rules: [] },
         state: { ...DEFAULTS.state, waiting: team ? 'Waiting on a person' : `Waiting on ${owner}` },
+        ...(foundApps.length ? { apps: foundApps } : {}),
       }
       writeFileSync(join(root, CONFIG_FILE), JSON.stringify(starter, null, 2) + '\n')
       created.push(CONFIG_FILE)
       for (const [key, path] of Object.entries(found)) console.log(`  found   ${path} → paths.${key}`)
+      for (const a of foundApps) console.log(`  found   ${a.path} → apps (id ${a.id}${a.plan ? `, plan ${a.plan}` : ''})`)
     }
     const config = configOrDie(root)
     const storeDir = join(root, config.store)
     mkdirSync(storeDir, { recursive: true })
     copyStore(join(HERE, '..', 'templates', 'store'), storeDir, context(config), created, root)
+    const extended = []
+    addApps(root, config, storeDir, created, extended)
     const changed = sync(root, config)
     for (const f of created) console.log('  created ' + f)
     for (const f of changed.filter((c) => !created.includes(c))) console.log('  wrote   ' + f)
+    for (const f of extended) console.log('  added   ' + f)
     if (argv.includes('--hook')) installHook(root, config)
 
-    const missing = ['plan', 'adr'].filter((k) => config.paths[k] === '')
+    const missing = ['plan', 'adr'].filter((k) => config.paths[k] === '' && !(k === 'plan' && appsOf(config).some((a) => a.plan)))
     const steps = [
       `Write the first paragraph of ${config.store}/README.md: what this project is, in three or four sentences.`,
       missing.includes('plan')
@@ -300,7 +343,12 @@ const commands = {
       const v = config.paths[key]
       console.log(`${key.padEnd(8)}${v === false ? 'none (set to false)' : v || 'not set'}`)
     }
-    for (const h of hints(root, config)) console.log(`hint    found ${h.path} — set paths.${h.key} if it holds the ${h.label}`)
+    for (const a of Array.isArray(config.apps) ? appsOf(config) : []) {
+      const where = existsSync(join(root, a.path)) ? a.path : `${a.path} (not created yet)`
+      const planned = a.plan === false ? 'no plan' : a.plan ? `plan ${a.plan}` : 'plan not set'
+      console.log(`app     ${a.id.padEnd(14)} ${where} · ${planned}${a.uses.length ? ` · uses ${a.uses.join(', ')}` : ''}`)
+    }
+    for (const h of hints(root, config)) console.log(`hint    ${h.message}`)
   },
 
   hook() {

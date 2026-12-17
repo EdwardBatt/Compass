@@ -64,6 +64,28 @@ export const DEFAULTS = {
   },
   // Backticked path prefixes the lint must not resolve (generated, external or illustrative paths).
   ignorePaths: [],
+  // Several apps (or shared packages) in one repository. Empty: one project, as before. Each entry:
+  //   { id, path, about?, plan?, roadmap?, docs?, uses? }
+  // id: a short lowercase name; path: its folder (it may not exist yet: a planned app); about: one
+  // line; plan / roadmap: as in `paths` ('' not set yet, false none); docs: the specs that define
+  // it; uses: the ids of other entries it depends on, so a change to a shared one names who it hits.
+  // The store keeps one map with a section per app, and one state file per app.
+  apps: [],
+}
+
+export const APP_ID = /^[a-z0-9][a-z0-9-]*$/
+
+/** The configured apps with every optional field filled, so templates and the lint read one shape. */
+export function apps(config) {
+  return (Array.isArray(config.apps) ? config.apps : []).map((a) => ({
+    about: '',
+    plan: '',
+    roadmap: '',
+    docs: [],
+    uses: [],
+    ...a,
+    path: typeof a.path === 'string' ? a.path.replace(/\\/g, '/').replace(/\/?$/, '/') : a.path,
+  }))
 }
 
 /** Walks up from `start` to the folder holding compass.config.json; falls back to the git top level. */
@@ -147,6 +169,7 @@ export function validate(config, root) {
       errors.push(`${CONFIG_FILE}: paths.${key} must be a path, '' (not set yet) or false (this project has none)`)
     }
   }
+  errors.push(...validateApps(config, root))
   // A configured path that does not exist would send every agent to a file that is not there.
   if (root) {
     const p = config.paths ?? {}
@@ -154,5 +177,44 @@ export function validate(config, root) {
       if (typeof value === 'string' && value && !existsSync(join(root, value))) errors.push(`${CONFIG_FILE}: paths.${key} '${value}' does not exist`)
     }
   }
+  return errors
+}
+
+function validateApps(config, root) {
+  const errors = []
+  if (!Array.isArray(config.apps)) return [`${CONFIG_FILE}: apps must be a list`]
+  const ids = new Set()
+  config.apps.forEach((a, i) => {
+    const at = `${CONFIG_FILE}: apps[${i}]`
+    if (!isObject(a)) return errors.push(`${at} must be an object with at least id and path`)
+    if (typeof a.id !== 'string' || !APP_ID.test(a.id)) {
+      errors.push(`${at}: id must be a short lowercase name, letters, digits and hyphens (got ${JSON.stringify(a.id)})`)
+    } else if (ids.has(a.id)) errors.push(`${at}: id '${a.id}' is used twice`)
+    else ids.add(a.id)
+    if (typeof a.path !== 'string' || !a.path.trim() || isAbsolute(a.path) || a.path.split(/[\\/]/).includes('..')) {
+      errors.push(`${at}: path must be a folder inside the project (got ${JSON.stringify(a.path)})`)
+    }
+    if (a.about !== undefined && (typeof a.about !== 'string' || a.about.includes('\n'))) errors.push(`${at}: about must be one line`)
+    for (const key of ['plan', 'roadmap']) {
+      const v = a[key]
+      if (v !== undefined && typeof v !== 'string' && v !== false) errors.push(`${at}: ${key} must be a path, '' (not set yet) or false (none)`)
+      else if (root && typeof v === 'string' && v && !existsSync(join(root, v))) errors.push(`${at}: ${key} '${v}' does not exist`)
+    }
+    for (const key of ['docs', 'uses']) {
+      if (a[key] !== undefined && (!Array.isArray(a[key]) || a[key].some((x) => typeof x !== 'string' || !x.trim()))) {
+        errors.push(`${at}: ${key} must be a list`)
+      }
+    }
+    if (root && Array.isArray(a.docs)) {
+      for (const d of a.docs) if (typeof d === 'string' && d && !existsSync(join(root, d))) errors.push(`${at}: docs '${d}' does not exist`)
+    }
+  })
+  config.apps.forEach((a, i) => {
+    for (const u of Array.isArray(a?.uses) ? a.uses : []) {
+      if (typeof u !== 'string') continue
+      if (u === a.id) errors.push(`${CONFIG_FILE}: apps[${i}]: '${a.id}' uses itself`)
+      else if (!ids.has(u)) errors.push(`${CONFIG_FILE}: apps[${i}]: uses '${u}', which is not an app id`)
+    }
+  })
   return errors
 }

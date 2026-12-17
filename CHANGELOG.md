@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+Several apps in one repository.
+
+- **`apps`** in `compass.config.json`: one entry per app or shared package, with `id`, `path` (which may not exist yet), `about`, its own `plan` and `roadmap`, `docs` (the specs that define it) and `uses` (the apps it depends on). Each is validated: ids unique and lowercase, paths inside the project, plans and docs that exist, `uses` naming real ids.
+- **The store follows the apps.** `MAP.md` has a section per app (`## App: <id>`) plus *Across apps*. In a solo store each app has its own state file, `apps/<id>.md`, with `STATE.md`'s sections, and `STATE.md` keeps what the apps share; in team mode state items carry `app: <id>`. The store README gains an *Apps* table generated from the config.
+- **The procedures find the app first.** Start decides which app a task is in, names the apps that use it, reads that app's map section, state and specs, and records `app:` in the trajectory. With no task it proposes from each app's plan and says which app each item is in. Close ticks the right app's plan, writes that app's state, puts a one-app capsule in `capsules/<id>/` and a new map row in the app's section, and adds a new app to `apps`.
+- **`init`** finds apps in `apps/`, `packages/`, `services/` and `libs/`, with their plans, and creates each app's state file and map section. Run it again after adding an app: it adds what is missing and leaves every note alone.
+- **Lint.** Errors: a state file, map section or state item for an app the config does not list; a configured app with no state file (solo). Warnings: an app with no map section; an app's plan changed after its state was verified; an app plan or a folder beside the configured apps that the config does not name. A configured app's folder in backticks is not a dead path, so planned apps can be named.
+- **`compass report`** shows the app of each unrouted or missed task, and `doctor` lists the apps.
+- **Projects without apps are unchanged.** Every generated file is byte-for-byte what 0.4.0 writes.
+- **Upgrade note.** Set `"pin": "v0.5.0"`, then run `npx --yes github:EdwardBatt/Compass#v0.5.0 sync`. To use apps, add the list and run `init` again.
+
 ## 0.4.0 — 2026-11-11
 
 Team mode: several people, one repository, and no two branches editing the same lines.

@@ -23,7 +23,7 @@ function mdFiles(dir, skip = new Set()) {
   return out
 }
 
-/** Every trajectory block in a note: { date, task, capsule, adrs, source, also, missed }. */
+/** Every trajectory block in a note: { date, task, app?, capsule, adrs, source, also, missed }. */
 export function trajectories(text) {
   const out = []
   let cur = null
@@ -34,7 +34,7 @@ export function trajectories(text) {
       const [task, ...fields] = flat[2].split(' | ')
       const t = { date: flat[1], task: task.trim() }
       for (const f of fields) {
-        const kv = f.match(/^\s*(capsule|adrs|source|also|missed|by):\s*(.*?)\s*$/)
+        const kv = f.match(/^\s*(app|capsule|adrs|source|also|missed|by):\s*(.*?)\s*$/)
         if (kv) t[kv[1]] = kv[2]
       }
       out.push(t)
@@ -47,7 +47,7 @@ export function trajectories(text) {
       out.push(cur)
       continue
     }
-    const kv = cur && line.match(/^\s+(capsule|adrs|source|also|missed|by):\s*(.*?)\s*$/)
+    const kv = cur && line.match(/^\s+(app|capsule|adrs|source|also|missed|by):\s*(.*?)\s*$/)
     if (kv) cur[kv[1]] = kv[2]
     else cur = null
   }
@@ -186,8 +186,8 @@ export function report(root, config, { today = new Date(), git = true } = {}) {
     sessions: sessions.length,
     archived: sessions.filter((s) => s.archived).length,
     trajectories: all.length,
-    unrouted: all.filter(unrouted).map(({ date, task, author, note }) => ({ date, task, author, note })),
-    missed: all.filter((t) => !isNone(t.missed)).map(({ date, task, missed, author, note }) => ({ date, task, missed, author, note })),
+    unrouted: all.filter(unrouted).map(({ date, task, app, author, note }) => ({ date, task, app: app ?? null, author, note })),
+    missed: all.filter((t) => !isNone(t.missed)).map(({ date, task, app, missed, author, note }) => ({ date, task, app: app ?? null, missed, author, note })),
     missedCounts: [...missedCounts].map(([what, count]) => ({ what, count })).sort((a, b) => b.count - a.count || a.what.localeCompare(b.what)),
     capsuleLoads: [...loads].map(([capsule, count]) => ({ capsule, count })).sort((a, b) => b.count - a.count),
     neverLoaded: capsules.filter((c) => !loads.has(c)),
@@ -203,6 +203,8 @@ export function report(root, config, { today = new Date(), git = true } = {}) {
 export function format(r, config) {
   const out = []
   const who = (a) => (a ? ` (${a})` : '')
+  // With apps, a trajectory names the app it was in; the report says it before the task.
+  const inApp = (t) => (t.app && !isNone(t.app) ? `[${t.app}] ` : '')
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`
   const from = [r.logs ? n(r.logs, 'trajectory log', 'trajectory logs') : null, `${n(r.sessions, 'session note', 'session notes')} (${r.archived} archived)`].filter(Boolean).join(' and ')
   out.push(`compass report — ${n(r.trajectories, 'trajectory', 'trajectories')} from ${from}`)
@@ -211,12 +213,12 @@ export function format(r, config) {
   }
 
   out.push('', `Tasks the map could not route (${r.unrouted.length}) — each one is a MAP row worth adding`)
-  for (const t of r.unrouted) out.push(`  ${t.date}  ${t.task}${who(t.author)}`)
+  for (const t of r.unrouted) out.push(`  ${t.date}  ${inApp(t)}${t.task}${who(t.author)}`)
   if (!r.unrouted.length) out.push('  none')
 
   out.push('', `What tasks needed that the map did not point at (${r.missed.length})`)
   for (const m of r.missedCounts.filter((m) => m.count > 1)) out.push(`  ${m.count}×  ${m.what}`)
-  for (const t of r.missed) out.push(`  ${t.date}  ${t.task}${who(t.author)}\n        missed: ${t.missed}`)
+  for (const t of r.missed) out.push(`  ${t.date}  ${inApp(t)}${t.task}${who(t.author)}\n        missed: ${t.missed}`)
   if (!r.missed.length) out.push('  none')
 
   out.push('', 'Capsules loaded')

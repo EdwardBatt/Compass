@@ -851,3 +851,128 @@ test('compass hook in a project below the repository top level points at its own
   assert.equal(git('config', 'core.hooksPath'), 'apps/site/.githooks')
   rmSync(top, { recursive: true, force: true })
 })
+
+// ---- several apps in one repository ----
+
+/** A repository with two apps and a shared package, set up by `compass init`. */
+function monorepo(flags = []) {
+  const root = mkdtempSync(join(tmpdir(), 'compass-'))
+  for (const d of ['apps/web', 'apps/admin', 'packages/core']) mkdirSync(join(root, d), { recursive: true })
+  write(root, 'apps/web/PLAN.md', '# Web plan\n')
+  execFileSync(process.execPath, [BIN, 'init', '--root', root, '--project', 'Mono', '--owner', 'Sam', '--tools', 'claude,agents,cursor', ...flags])
+  return root
+}
+const setApps = (root, fn) => {
+  const cfg = JSON.parse(read(root, 'compass.config.json'))
+  fn(cfg)
+  write(root, 'compass.config.json', JSON.stringify(cfg, null, 2))
+  const { config } = loadConfig(root)
+  sync(root, config)
+}
+
+test('init finds the apps, their plans, and gives each a map section and a state file; it lints clean', () => {
+  const root = monorepo()
+  const cfg = JSON.parse(read(root, 'compass.config.json'))
+  assert.deepEqual(cfg.apps, [
+    { id: 'admin', path: 'apps/admin/' },
+    { id: 'web', path: 'apps/web/', plan: 'apps/web/PLAN.md' },
+    { id: 'core', path: 'packages/core/' },
+  ])
+  for (const id of ['admin', 'web', 'core']) {
+    assert.match(read(root, `docs/compass/apps/${id}.md`), new RegExp(`^# State — ${id}$`, 'm'))
+    assert.match(read(root, 'docs/compass/MAP.md'), new RegExp(`^## App: ${id}$`, 'm'))
+  }
+  assert.match(read(root, 'docs/compass/README.md'), /\| `web` \| `apps\/web\/` \| — \| `apps\/web\/PLAN\.md` \|/)
+  const start = read(root, '.claude/commands/compass-start.md')
+  assert.match(start, /Decide which app the task is in/)
+  assert.match(start, /\n {2}app: {5}<id>\n/)
+  assert.doesNotMatch(start, /No plan is configured/) // an app's plan is a plan
+  assert.match(read(root, 'AGENTS.md'), /This repository holds several apps/)
+  assert.deepEqual(run(root).errors, [])
+  rmSync(root, { recursive: true })
+})
+
+test('a project with no apps is told nothing about app folders, and generates what it did before', () => {
+  const root = project('claude,agents')
+  const before = read(root, '.claude/commands/compass-start.md')
+  mkdirSync(join(root, 'packages', 'lib'), { recursive: true })
+  setApps(root, (c) => (c.apps = []))
+  assert.equal(read(root, '.claude/commands/compass-start.md'), before)
+  assert.ok(!run(root).warnings.some((w) => w.includes('packages/lib')))
+  assert.doesNotMatch(before, /Decide which app/)
+  rmSync(root, { recursive: true })
+})
+
+test('the config rejects a malformed app list', () => {
+  const root = monorepo()
+  setApps(root, (c) => {
+    c.apps.push({ id: 'Web App', path: 'apps/x/' }, { id: 'web', path: '../out' }, { id: 'api', path: 'apps/api/', uses: ['nope'], docs: ['docs/missing.md'], plan: 'apps/api/PLAN.md' })
+  })
+  const { errors } = loadConfig(root)
+  for (const want of [/id must be a short lowercase name/, /id 'web' is used twice/, /path must be a folder inside the project/, /uses 'nope', which is not an app id/, /docs 'docs\/missing\.md' does not exist/, /plan 'apps\/api\/PLAN\.md' does not exist/]) {
+    assert.ok(errors.some((e) => want.test(e)), `${want} in ${errors.join('\n')}`)
+  }
+  rmSync(root, { recursive: true })
+})
+
+test('the lint holds the store to the configured apps', () => {
+  const root = monorepo()
+  // A planned app: its folder does not exist yet, and naming it is not a dead pointer.
+  setApps(root, (c) => c.apps.push({ id: 'mobile', path: 'apps/mobile/', about: 'The phone app, not started' }))
+  let r = run(root)
+  assert.ok(r.errors.some((e) => e.startsWith('docs/compass/apps/mobile.md: missing')))
+  assert.ok(r.warnings.some((w) => w.includes("no section for app 'mobile'")))
+  assert.ok(!r.errors.some((e) => e.includes('`apps/mobile/`')))
+  write(root, 'docs/compass/STATE.md', read(root, 'docs/compass/STATE.md') + '\nApps live in `apps/`; `apps/mobile/` is planned.\n')
+  assert.ok(!run(root).warnings.some((w) => w.includes('`apps/`') || w.includes('`apps/mobile/`')))
+  // init adds what is missing and leaves the rest alone.
+  const web = read(root, 'docs/compass/apps/web.md') + '\nMy note.\n'
+  write(root, 'docs/compass/apps/web.md', web)
+  execFileSync(process.execPath, [BIN, 'init', '--root', root])
+  assert.equal(read(root, 'docs/compass/apps/web.md'), web)
+  const map = read(root, 'docs/compass/MAP.md')
+  assert.ok(map.indexOf('## App: mobile') < map.indexOf('## Not covered by a capsule'))
+  r = run(root)
+  assert.deepEqual(r.errors, [])
+  assert.ok(!r.warnings.some((w) => w.includes('no section')))
+  // A state file or a map section for an app the config does not list.
+  write(root, 'docs/compass/apps/ghost.md', read(root, 'docs/compass/apps/web.md'))
+  write(root, 'docs/compass/MAP.md', map + '\n## App: ghost\n')
+  r = run(root)
+  assert.ok(r.errors.some((e) => e.startsWith('docs/compass/apps/ghost.md:') && e.includes("'ghost'")))
+  assert.ok(r.errors.some((e) => e.startsWith('docs/compass/MAP.md:') && e.includes("app 'ghost'")))
+  rmSync(root, { recursive: true })
+})
+
+test('a folder beside the configured apps, or an app plan on disk, is suggested', () => {
+  const root = monorepo()
+  mkdirSync(join(root, 'apps', 'docs-site'), { recursive: true })
+  write(root, 'packages/core/TODO.md', '# todo\n')
+  const { warnings } = run(root)
+  assert.ok(warnings.some((w) => w.includes('`apps/docs-site/` beside the configured apps')))
+  assert.ok(warnings.some((w) => w.includes('`packages/core/TODO.md`') && w.includes('plan of core')))
+  rmSync(root, { recursive: true })
+})
+
+test('team mode with apps: state items name their app, and an unknown one is an error', () => {
+  const root = monorepo(['--team'])
+  assert.ok(!existsSync(join(root, 'docs/compass/apps'))) // a team keeps state as items
+  const item = (app) => `---\ntype: state\nstatus: current\norigin: ai-derived\nverified: 2026-01-01\nsources: []\nstate: working\napp: ${app}\n---\n\n# Login ${app}\n`
+  write(root, 'docs/compass/state/login-web.md', item('web'))
+  write(root, 'docs/compass/state/login-x.md', item('x'))
+  const { errors } = run(root)
+  assert.ok(errors.some((e) => e.startsWith('docs/compass/state/login-x.md') && e.includes("app 'x'")))
+  assert.ok(!errors.some((e) => e.startsWith('docs/compass/state/login-web.md')))
+  assert.match(read(root, '.claude/commands/compass-close.md'), /\| by: <name> \| app: <id> \| capsule:/)
+  rmSync(root, { recursive: true })
+})
+
+test('the report says which app a trajectory was in', () => {
+  const root = monorepo()
+  write(root, 'docs/compass/sessions/2026-01-02.md', '---\ntype: session\nstatus: current\norigin: ai-derived\nverified: 2026-01-02\n---\n\n# S\n\n```text\ntrajectory: 2026-01-02 — add login\n  app:     web\n  capsule: none — no row in MAP.md matched\n  missed:  —\n```\n')
+  const { config } = loadConfig(root)
+  const r = report(root, config, { git: false, today: new Date(2026, 0, 3) })
+  assert.equal(r.unrouted[0].app, 'web')
+  assert.match(format(r, config), /2026-01-02 {2}\[web\] add login/)
+  rmSync(root, { recursive: true })
+})
